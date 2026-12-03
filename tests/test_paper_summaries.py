@@ -32,3 +32,24 @@ def test_stale_reference_number_is_rejected():
 def test_sd_is_sample_sd_not_population_sd():
     with pytest.raises(ValueError, match="mismatch"):
         tables.five([1, 2, 3, 4, 5], {"mean": 3, "sample_sd": 2**0.5})
+
+
+def test_repeated_condition_cannot_replace_a_missing_condition():
+    count_two = {"family": "count", "level": 2}
+    with pytest.raises(ValueError, match="duplicate study condition"):
+        tables.study_conditions([count_two, count_two], {"C2", "C4"})
+
+
+def test_pruning_rates_match_independent_table_reference(monkeypatch):
+    original_load = tables.load
+
+    def stale_pruning_mean(name):
+        data = original_load(name)
+        if name == "paper_table_values_synthetic.json":
+            row = next(r for r in data if r["table"] == "pruning" and r["condition"] == "C2")
+            row["mean"] += 0.01
+        return data
+
+    monkeypatch.setattr(tables, "load", stale_pruning_mean)
+    with pytest.raises(ValueError, match="Summary mismatch"):
+        tables.rebuild()
