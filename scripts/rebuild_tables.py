@@ -42,10 +42,23 @@ def cell(table, condition, method, metric, values, reference, sd_key="sample_sd"
                 n=5, mean=mean, sample_sd=sd)
 
 
-def condition_name(family, level):
-    return {("count", 2): "C2", ("count", 4): "C4", ("count", 8): "C8",
-            ("count", 12): "C12", ("length", 5): "L2-5",
-            ("length", 6): "L3-6", ("shared", 30): "S30"}[(family, level)]
+PRUNING_CONDITIONS = {
+    ("count", 2): "C2", ("count", 4): "C4", ("count", 8): "C8",
+    ("count", 12): "C12", ("length", 5): "L2-5",
+    ("length", 6): "L3-6", ("shared", 30): "S30",
+}
+
+
+def study_conditions(records, expected):
+    by_condition = {}
+    for record in records:
+        name = PRUNING_CONDITIONS.get((record["family"], record["level"]))
+        if name not in expected or name in by_condition:
+            raise ValueError(f"Unexpected or duplicate study condition: {name}")
+        by_condition[name] = record
+    if set(by_condition) != expected:
+        raise ValueError("Missing study conditions")
+    return by_condition
 
 
 def rebuild():
@@ -64,10 +77,17 @@ def rebuild():
                     rows.append(cell(table, condition, method, metric, x["values"], x))
 
     pruning = load("pruning_complete_conditions.json")
-    if len(pruning["conditions"]) != 7:
-        raise ValueError("The manuscript includes exactly seven pruning conditions")
-    for c in pruning["conditions"]:
-        condition = condition_name(c["family"], c["level"])
+    pruning_rows = [
+        row for row in synthetic
+        if row["table"] == "pruning" and row["metric"] == "full_dictionary_exclusion_rate"
+    ]
+    pruning_refs = {
+        row["condition"].replace("--", "-"): row for row in pruning_rows
+    }
+    expected = set(PRUNING_CONDITIONS.values())
+    if len(pruning_refs) != len(pruning_rows) or set(pruning_refs) != expected:
+        raise ValueError("Missing, duplicate or unexpected pruning reference conditions")
+    for condition, c in study_conditions(pruning["conditions"], expected).items():
         if len(c["seeds"]) != 5 or len({s["seed"] for s in c["seeds"]}) != 5:
             raise ValueError("Incomplete or duplicate pruning seeds")
         rates = []
@@ -78,15 +98,14 @@ def rebuild():
             if not 0 <= rate <= 1 or not math.isclose(rate, seed["rate"], abs_tol=1e-12):
                 raise ValueError("Invalid full-dictionary pruning ratio")
             rates.append(rate)
+        # Cross-check the computed rates against the separate table of displayed estimates.
+        five(rates, pruning_refs[condition])
         rows.append(cell("pruning", condition, "DIPS-PATH", "exclusion_rate", rates, c["whole_path_rate"]))
         rows.append(cell("pruning", condition, "DIPS-PATH", "dictionary_size",
                          [s["M"] for s in c["seeds"]], c["dictionary_size"]))
 
     ablation = load("component_ablation_summary.json")["component"]["conditions"]
-    if len(ablation) != 3:
-        raise ValueError("The manuscript contains three ablation conditions")
-    for c in ablation:
-        condition = condition_name(c["family"], c["level"])
+    for condition, c in study_conditions(ablation, {"C2", "C4", "L2-5"}).items():
         for arm in ("v_only", "u_only", "vu_two"):
             a = next(a for a in c["arm_statistics"] if a["arm"] == arm)
             for metric in ("full_dictionary_exclusion_rate", "nodes", "fit_seconds"):
